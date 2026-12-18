@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { SpriteStack, type SpriteStackHandle } from "ply2d/react";
-import { Check, Copy, Crown, Link2, Play, Sparkles, Users } from "lucide-react";
+import { Activity, Check, Copy, Crown, Link2, Play, Sparkles, Users } from "lucide-react";
 import { PIG_ORDER, PIG_PROFILES } from "../game/config";
 import type { LobbyPlayer, PigId } from "../game/types";
 import { getVoxelCatalog } from "../game/voxels";
@@ -23,6 +23,7 @@ interface LobbyScreenProps {
   onLeaveRoom: () => void;
   onToggleReady: () => void;
   onStartMultiplayer: () => void;
+  onOpenDebug: () => void;
 }
 
 export function LobbyScreen({
@@ -42,6 +43,7 @@ export function LobbyScreen({
   onLeaveRoom,
   onToggleReady,
   onStartMultiplayer,
+  onOpenDebug,
 }: LobbyScreenProps) {
   const catalog = useMemo(() => getVoxelCatalog(), []);
   const [joinInput, setJoinInput] = useState(initialJoinCode);
@@ -245,8 +247,18 @@ export function LobbyScreen({
                   </button>
                 </div>
 
-                <div className="room-status-pill">
-                  <Link2 size={13} /> {statusText}
+                <div className="room-status-row">
+                  <div className="room-status-pill">
+                    <Link2 size={13} /> {statusText}
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn debug-pill-btn"
+                    onClick={onOpenDebug}
+                    title="Open Multiplayer Diagnostics & Logs"
+                  >
+                    <Activity size={13} /> Debug Log
+                  </button>
                 </div>
 
                 <div className="roster-list">

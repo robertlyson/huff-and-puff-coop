@@ -4,6 +4,7 @@ import { EndScreenModal } from "./components/EndScreenModal";
 import { GameCanvas } from "./components/GameCanvas";
 import { GameHUD } from "./components/GameHUD";
 import { LobbyScreen } from "./components/LobbyScreen";
+import { NetDebugModal } from "./components/NetDebugModal";
 import { TechTreeModal } from "./components/TechTreeModal";
 import { soundEngine } from "./game/audio";
 import { STRUCTURE_LIST } from "./game/config";
@@ -59,6 +60,7 @@ export function App() {
 
   const [buildMode, setBuildMode] = useState<StructureType | null>(null);
   const [techOpen, setTechOpen] = useState<boolean>(false);
+  const [debugOpen, setDebugOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
 
   const sessionRef = useRef<MultiplayerSession | null>(null);
@@ -324,24 +326,33 @@ export function App() {
 
   if (screen === "lobby") {
     return (
-      <LobbyScreen
-        playerName={playerName}
-        onChangeName={handleChangeName}
-        selectedPig={selectedPig}
-        onSelectPig={handleSelectPig}
-        roomCode={roomCode}
-        statusText={statusText}
-        players={lobbyPlayers}
-        selfPeerId={selfPeerId}
-        isHost={isHost}
-        initialJoinCode={initialJoinCode}
-        onPlaySolo={handlePlaySolo}
-        onCreateRoom={handleCreateRoom}
-        onJoinRoom={handleJoinRoom}
-        onLeaveRoom={handleLeaveRoom}
-        onToggleReady={handleToggleReady}
-        onStartMultiplayer={handleStartMultiplayer}
-      />
+      <>
+        <LobbyScreen
+          playerName={playerName}
+          onChangeName={handleChangeName}
+          selectedPig={selectedPig}
+          onSelectPig={handleSelectPig}
+          roomCode={roomCode}
+          statusText={statusText}
+          players={lobbyPlayers}
+          selfPeerId={selfPeerId}
+          isHost={isHost}
+          initialJoinCode={initialJoinCode}
+          onPlaySolo={handlePlaySolo}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onLeaveRoom={handleLeaveRoom}
+          onToggleReady={handleToggleReady}
+          onStartMultiplayer={handleStartMultiplayer}
+          onOpenDebug={() => setDebugOpen(true)}
+        />
+        {debugOpen && (
+          <NetDebugModal
+            onPing={() => sessionRef.current?.sendPing()}
+            onClose={() => setDebugOpen(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -368,6 +379,7 @@ export function App() {
         }}
         muted={muted}
         onToggleMute={handleToggleMute}
+        onOpenDebug={() => setDebugOpen(true)}
       />
 
       {techOpen && (
@@ -375,6 +387,13 @@ export function App() {
           state={hudState}
           onUnlock={(techId) => handleCommand({ type: "unlock_tech", techId })}
           onClose={() => setTechOpen(false)}
+        />
+      )}
+
+      {debugOpen && (
+        <NetDebugModal
+          onPing={() => sessionRef.current?.sendPing()}
+          onClose={() => setDebugOpen(false)}
         />
       )}
 

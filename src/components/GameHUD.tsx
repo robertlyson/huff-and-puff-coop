@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { SpriteStack } from "ply2d/react";
 import type { Volume } from "ply2d";
 import {
+  Activity,
   ArrowUpCircle,
   Check,
   Copy,
@@ -42,6 +43,7 @@ interface GameHUDProps {
   onRotateCamera: (deltaRad: number) => void;
   muted: boolean;
   onToggleMute: () => void;
+  onOpenDebug: () => void;
 }
 
 function formatCost(cost: Partial<Resources> | null): string {
@@ -100,6 +102,7 @@ export function GameHUD({
   onRotateCamera,
   muted,
   onToggleMute,
+  onOpenDebug,
 }: GameHUDProps) {
   const catalog = useMemo(() => getVoxelCatalog(), []);
   const [emoteOpen, setEmoteOpen] = useState(false);
@@ -246,15 +249,25 @@ export function GameHUD({
 
           <div className="hud-card util-strip">
             {roomCode && (
-              <button
-                type="button"
-                className="icon-btn room-pill-btn"
-                onClick={copyRoomLink}
-                title="Copy Co-op Invite Link"
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copied ? "Copied!" : roomCode}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="icon-btn room-pill-btn"
+                  onClick={copyRoomLink}
+                  title="Copy Co-op Invite Link"
+                >
+                  {copied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copied ? "Copied!" : roomCode}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onOpenDebug}
+                  title="Multiplayer Diagnostics & Debug Logs"
+                >
+                  <Activity size={14} />
+                </button>
+              </>
             )}
             <button
               type="button"

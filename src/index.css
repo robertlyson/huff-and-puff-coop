@@ -1369,3 +1369,213 @@ h3,
   color: #fde68a;
   font-weight: 700;
 }
+
+/* ============ NETWORK DEBUG MODAL ============ */
+.room-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.room-status-row .room-status-pill {
+  flex: 1;
+}
+
+.debug-pill-btn {
+  flex-shrink: 0;
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.debug-modal {
+  width: min(820px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.debug-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .debug-summary-grid,
+  .debug-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.debug-stat {
+  background: rgba(16, 12, 10, 0.72);
+  border: 1.5px solid rgba(140, 102, 74, 0.45);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.debug-stat span {
+  font-size: 10.5px;
+  color: #cbb89d;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.debug-stat strong {
+  font-size: 13px;
+  color: #fffbeb;
+  word-break: break-all;
+}
+
+.mode-wss-relay,
+.mode-hybrid,
+.mode-webrtc-p2p {
+  color: #4ade80 !important;
+}
+
+.mode-connecting {
+  color: #fde047 !important;
+}
+
+.debug-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.debug-box {
+  background: rgba(16, 12, 10, 0.72);
+  border: 1.5px solid rgba(140, 102, 74, 0.45);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.debug-box-title {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fde68a;
+}
+
+.debug-relay-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.relay-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.relay-open {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+.relay-connecting,
+.relay-reconnecting {
+  background: #facc15;
+}
+.relay-error,
+.relay-closed {
+  background: #ef4444;
+}
+
+.relay-label {
+  font-weight: 800;
+  color: #fffbeb;
+}
+
+.relay-status {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 800;
+  color: #cbd5e1;
+}
+
+.relay-err {
+  width: 100%;
+  font-size: 11px;
+  color: #fca5a5;
+  padding-left: 15px;
+}
+
+.debug-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.debug-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #dfd0b4;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.debug-log-list {
+  background: #120d0b;
+  border: 1.5px solid rgba(140, 102, 74, 0.45);
+  border-radius: 10px;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  user-select: text;
+}
+
+.debug-log-row {
+  display: flex;
+  gap: 6px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.log-ts {
+  color: #8b7b6b;
+  flex-shrink: 0;
+}
+
+.log-tag {
+  color: #38bdf8;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.log-info .log-msg {
+  color: #f5ebd6;
+}
+.log-warn .log-msg {
+  color: #fde047;
+}
+.log-error .log-msg {
+  color: #fca5a5;
+}
+.log-debug .log-msg {
+  color: #94a3b8;
+}
+
+.debug-empty {
+  font-size: 12px;
+  color: #948374;
+  font-style: italic;
+}
