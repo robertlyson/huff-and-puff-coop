@@ -1594,7 +1594,316 @@ function stepVisualEffects(state: GameState, dt: number): void {
 export function serializeSnapshot(state: GameState): GameState {
   return {
     ...state,
-    puffs: state.puffs.slice(-50),
-    floatingTexts: state.floatingTexts.slice(-24),
+    puffs: state.puffs.slice(-24),
+    floatingTexts: state.floatingTexts.slice(-16),
   };
+}
+
+export interface RemoteTargetMap {
+  pigs: Map<string, { x: number; y: number; z: number; vx: number; vy: number; yaw: number }>;
+  wolves: Map<string, { x: number; y: number; z: number; yaw: number }>;
+}
+
+export function createRemoteTargetMap(): RemoteTargetMap {
+  return {
+    pigs: new Map(),
+    wolves: new Map(),
+  };
+}
+
+/**
+ * Instantly applies movement & click tasks to the local client's pig for 0ms perceived input lag
+ * before the Host round-trip completes.
+ */
+export function applyLocalPredictionCommand(
+  state: GameState,
+  localPeerId: string,
+  cmd: ClientCommand,
+): void {
+  const pig = state.pigs.find((p) => p.ownerPeerId === localPeerId);
+  if (!pig) return;
+
+  switch (cmd.type) {
+    case "move_input":
+      pig.inputX = clamp(cmd.dx, -1, 1);
+      pig.inputY = clamp(cmd.dy, -1, 1);
+      if (Math.abs(pig.inputX) > 0.1 || Math.abs(pig.inputY) > 0.1) {
+        pig.task = { kind: "idle" };
+      }
+      break;
+    case "click_ground": {
+      const r = Math.hypot(cmd.x, cmd.y);
+      const scale = r > WORLD_RADIUS - 14 ? (WORLD_RADIUS - 14) / r : 1;
+      pig.task = { kind: "move", x: cmd.x * scale, y: cmd.y * scale };
+      break;
+    }
+    case "click_node":
+      pig.task = { kind: "gather", nodeId: cmd.nodeId };
+      break;
+    case "click_house":
+      pig.task = { kind: "repair" };
+      break;
+    case "click_item":
+      pig.task = { kind: "pickup", itemId: cmd.itemId };
+      break;
+    case "emote":
+      pig.speech = cmd.text.slice(0, 32);
+      pig.speechTimer = 3.0;
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * Reconciles an authoritative Host snapshot into the client's live visual state:
+ * - Local pig smoothly reconciles without snapping or overwriting freshly pressed keys.
+ * - Remote pigs & wolves keep their current visual coords and store authoritative targets
+ *   for 60Hz smooth interpolation.
+ */
+export function reconcileClientSnapshot(
+  current: GameState,
+  incoming: GameState,
+  localPeerId: string,
+  targets: RemoteTargetMap,
+): GameState {
+  const prevPigs = new Map(current.pigs.map((p) => [p.id, p]));
+  const prevWolves = new Map(current.wolves.map((w) => [w.id, w]));
+
+  targets.pigs.clear();
+  targets.wolves.clear();
+
+  const mergedPigs: PigEntity[] = incoming.pigs.map((srv) => {
+    const prev = prevPigs.get(srv.id);
+    if (!prev) {
+      targets.pigs.set(srv.id, {
+        x: srv.x,
+        y: srv.y,
+        z: srv.z,
+        vx: srv.vx,
+        vy: srv.vy,
+        yaw: srv.yaw,
+      });
+      return srv;
+    }
+
+    if (srv.ownerPeerId === localPeerId) {
+      // If knocked back / stunned by Wolf, trust Host immediately!
+      if (srv.stunTimer > 0.05) {
+        return { ...srv, inputX: prev.inputX, inputY: prev.inputY };
+      }
+      const err = Math.hypot(srv.x - prev.x, srv.y - prev.y);
+      const blend = err > 38 ? 1.0 : err > 10 ? 0.25 : 0.14;
+      return {
+        ...srv,
+        x: prev.x + (srv.x - prev.x) * blend,
+        y: prev.y + (srv.y - prev.y) * blend,
+        z: prev.z,
+        yaw: prev.yaw,
+        wobblePhase: prev.wobblePhase,
+        inputX: prev.inputX,
+        inputY: prev.inputY,
+        task: prev.task.kind !== "idle" && srv.task.kind === "idle" ? prev.task : srv.task,
+      };
+    }
+
+    // Remote pig / AI pig: store authoritative target, keep smooth visual position!
+    targets.pigs.set(srv.id, {
+      x: srv.x,
+      y: srv.y,
+      z: srv.z,
+      vx: srv.vx,
+      vy: srv.vy,
+      yaw: srv.yaw,
+    });
+    return {
+      ...srv,
+      x: prev.x,
+      y: prev.y,
+      z: prev.z,
+      yaw: prev.yaw,
+      wobblePhase: prev.wobblePhase,
+    };
+  });
+
+  const mergedWolves: WolfEntity[] = incoming.wolves.map((srv) => {
+    const prev = prevWolves.get(srv.id);
+    targets.wolves.set(srv.id, { x: srv.x, y: srv.y, z: srv.z, yaw: srv.yaw });
+    if (!prev) return srv;
+    return {
+      ...srv,
+      x: prev.x,
+      y: prev.y,
+      z: prev.z,
+      yaw: prev.yaw,
+    };
+  });
+
+  return {
+    ...incoming,
+    pigs: mergedPigs,
+    wolves: mergedWolves,
+  };
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+/**
+ * Runs at 60Hz on non-host clients between snapshots so local movement feels 0ms-instant
+ * and all remote actors, wolves, projectiles, and puffs animate smoothly at 60 FPS!
+ */
+export function stepClientSimulation(
+  state: GameState,
+  localPeerId: string,
+  dt: number,
+  targets: RemoteTargetMap,
+): void {
+  if (state.phase === "victory" || state.phase === "defeat") {
+    stepVisualEffects(state, dt);
+    return;
+  }
+
+  state.elapsed += dt;
+  if (state.screenShake > 0) state.screenShake = Math.max(0, state.screenShake - dt * 11);
+  if (state.house.shakeTimer > 0) state.house.shakeTimer = Math.max(0, state.house.shakeTimer - dt);
+
+  const turboMult = hasTech(state, "turbo_wheelbarrows") ? 1.18 : 1.0;
+  const espressoMult = state.speedBoostTimer > 0 ? 1.55 : 1.0;
+  const baseSpeed = 68 * turboMult * espressoMult;
+  const interp = 1 - Math.exp(-16 * dt);
+
+  for (const pig of state.pigs) {
+    if (pig.ownerPeerId === localPeerId) {
+      // Full 60Hz local pig prediction!
+      if (pig.stunTimer > 0) {
+        pig.stunTimer = Math.max(0, pig.stunTimer - dt);
+        pig.x += pig.vx * dt;
+        pig.y += pig.vy * dt;
+        pig.vx *= Math.exp(-5 * dt);
+        pig.vy *= Math.exp(-5 * dt);
+        pig.yaw += 11 * dt;
+        clampToWorld(pig);
+        continue;
+      }
+
+      const profile = PIG_PROFILES[pig.pigId];
+      const moveSpeed = baseSpeed * profile.speedMult;
+      let dirX = 0;
+      let dirY = 0;
+
+      if (Math.abs(pig.inputX) > 0.05 || Math.abs(pig.inputY) > 0.05) {
+        dirX = pig.inputX;
+        dirY = pig.inputY;
+      } else {
+        const task = pig.task;
+        if (task.kind === "move") {
+          const dx = task.x - pig.x;
+          const dy = task.y - pig.y;
+          const d = Math.hypot(dx, dy);
+          if (d < 5) pig.task = { kind: "idle" };
+          else {
+            dirX = dx / d;
+            dirY = dy / d;
+          }
+        } else if (task.kind === "gather") {
+          const node = state.nodes.find((n) => n.id === task.nodeId && n.amount > 0);
+          if (node) {
+            const dx = node.x - pig.x;
+            const dy = node.y - pig.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 20) {
+              dirX = dx / d;
+              dirY = dy / d;
+            } else {
+              pig.yaw = Math.atan2(dx, -dy);
+            }
+          }
+        } else if (task.kind === "repair") {
+          const d = Math.hypot(pig.x, pig.y);
+          if (d > HOUSE_RADIUS + 14) {
+            dirX = -pig.x / d;
+            dirY = -pig.y / d;
+          }
+        } else if (task.kind === "pickup") {
+          const it = state.items.find((i) => i.id === task.itemId);
+          if (it) {
+            const dx = it.x - pig.x;
+            const dy = it.y - pig.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 6) {
+              dirX = dx / d;
+              dirY = dy / d;
+            }
+          }
+        }
+      }
+
+      const mag = Math.hypot(dirX, dirY);
+      if (mag > 0.01) {
+        const nx = dirX / mag;
+        const ny = dirY / mag;
+        pig.vx = nx * moveSpeed;
+        pig.vy = ny * moveSpeed;
+        pig.x += pig.vx * dt;
+        pig.y += pig.vy * dt;
+        pig.yaw = Math.atan2(nx, -ny);
+        pig.wobblePhase += dt * 14;
+        pig.z = Math.abs(Math.sin(pig.wobblePhase)) * 2.2;
+      } else {
+        pig.vx = 0;
+        pig.vy = 0;
+        pig.z *= Math.exp(-12 * dt);
+      }
+
+      const dHouse = Math.hypot(pig.x, pig.y);
+      const minHouseDist = HOUSE_RADIUS + 7;
+      if (dHouse < minHouseDist && dHouse > 0.001) {
+        pig.x = (pig.x / dHouse) * minHouseDist;
+        pig.y = (pig.y / dHouse) * minHouseDist;
+      }
+      clampToWorld(pig);
+    } else {
+      // Smooth 60Hz interpolation for remote pigs & AI pigs
+      const tgt = targets.pigs.get(pig.id);
+      if (tgt) {
+        tgt.x += tgt.vx * dt * 0.5;
+        tgt.y += tgt.vy * dt * 0.5;
+        pig.x += (tgt.x - pig.x) * interp;
+        pig.y += (tgt.y - pig.y) * interp;
+        pig.z += (tgt.z - pig.z) * interp;
+        pig.yaw = lerpAngle(pig.yaw, tgt.yaw, interp);
+        if (Math.hypot(tgt.vx, tgt.vy) > 5) {
+          pig.wobblePhase += dt * 14;
+        }
+      }
+    }
+  }
+
+  for (const w of state.wolves) {
+    const tgt = targets.wolves.get(w.id);
+    if (tgt) {
+      w.x += (tgt.x - w.x) * interp;
+      w.y += (tgt.y - w.y) * interp;
+      w.z += (tgt.z - w.z) * interp;
+      w.yaw = lerpAngle(w.yaw, tgt.yaw, interp);
+    }
+  }
+
+  for (const it of state.items) {
+    it.bobPhase += dt * 3.5;
+  }
+
+  for (const pr of state.projectiles) {
+    pr.x += pr.vx * dt;
+    pr.y += pr.vy * dt;
+    pr.z = Math.max(1, pr.z + pr.vz * dt);
+    pr.vz -= 110 * dt;
+  }
+
+  stepVisualEffects(state, dt);
 }

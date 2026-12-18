@@ -8,7 +8,6 @@ const APP_ID = "robertlyson/huff-and-puff-coop-v2";
 const WSS_BROKERS: Array<{ url: string; label: string }> = [
   { url: "wss://broker.emqx.io:8084/mqtt", label: "EMQX WSS" },
   { url: "wss://broker.hivemq.com:8884/mqtt", label: "HiveMQ WSS" },
-  { url: "wss://test.mosquitto.org:8081/mqtt", label: "Mosquitto WSS" },
 ];
 
 const CODE_PREFIXES = ["OINK", "PIG", "HUFF", "PUFF", "BRIK", "HAY", "HAM", "SNOUT"];
@@ -157,6 +156,7 @@ export class MultiplayerSession {
   private peerViaWss = new Set<string>();
   private peerViaRtc = new Set<string>();
   private peerRtt = new Map<string, number>();
+  private peerBrokers = new Map<string, Set<string>>();
   private rtcToLogical = new Map<string, string>();
 
   // WSS MQTT Relay clients (firewall/VPN/NAT-proof!)
@@ -417,7 +417,15 @@ export class MultiplayerSession {
     if (!this.markSeen(env.from, env.seq)) return;
 
     this.peerLastSeen.set(env.from, Date.now());
-    if (via === "wss") this.peerViaWss.add(env.from);
+    if (via === "wss") {
+      this.peerViaWss.add(env.from);
+      let bset = this.peerBrokers.get(env.from);
+      if (!bset) {
+        bset = new Set();
+        this.peerBrokers.set(env.from, bset);
+      }
+      bset.add(sourceLabel);
+    }
     if (via === "webrtc") this.peerViaRtc.add(env.from);
 
     const d = netLog.diagnostics;
@@ -522,13 +530,24 @@ export class MultiplayerSession {
     const mustUseWss = Boolean(opts?.preferWss) || !allRemoteHaveRtc;
     if (mustUseWss) {
       const payload = JSON.stringify(env);
-      let sentBrokers = 0;
-      for (const { client, health } of this.mqttClients) {
-        if (health.status === "open" && client.connected) {
+      const openClients = this.mqttClients.filter(
+        ({ client, health }) => health.status === "open" && client.connected,
+      );
+      if (kind === "snap" && openClients.length > 1) {
+        // Pick the single open broker that reaches all remote WSS peers, else send on all needed brokers
+        const remoteWssPeers = Array.from(this.peersMeta.keys()).filter(
+          (id) => id !== this.selfPeerId && !this.peerViaRtc.has(id),
+        );
+        const commonBroker = openClients.find(({ health }) =>
+          remoteWssPeers.every((pid) => this.peerBrokers.get(pid)?.has(health.label)),
+        );
+        const targets = commonBroker ? [commonBroker] : openClients;
+        for (const { client } of targets) {
           client.publish(this.roomTopic, payload, { qos: 0 });
-          sentBrokers += 1;
-          // For high-frequency game snapshots, publishing on the first 2 open brokers is plenty
-          if (kind === "snap" && sentBrokers >= 2) break;
+        }
+      } else {
+        for (const { client } of openClients) {
+          client.publish(this.roomTopic, payload, { qos: 0 });
         }
       }
     }
@@ -558,6 +577,7 @@ export class MultiplayerSession {
     this.peerViaWss.delete(peerId);
     this.peerViaRtc.delete(peerId);
     this.peerRtt.delete(peerId);
+    this.peerBrokers.delete(peerId);
     this.emitLobby();
     this.syncDiagnostics();
     this.callbacks.onPeerDisconnected(peerId);
@@ -579,7 +599,7 @@ export class MultiplayerSession {
     this.publishEnvelope("cmd", cmd);
   }
 
-  public broadcastSnapshot(snap: GameState): void {
+  public broadcastSnapshot(snap: GameState, forceNow = false): void {
     if (!this.isHost) return;
     if (this.peersMeta.size <= 1) return;
 
@@ -587,9 +607,9 @@ export class MultiplayerSession {
       .filter((id) => id !== this.selfPeerId)
       .every((id) => this.peerViaRtc.has(id));
 
-    // Over WSS relay, throttle snapshots to ~12Hz so bandwidth stays ultra-light & crisp!
+    // Over WSS relay, stream compact snapshots at 20Hz (50ms) for ultra-responsive sync!
     const now = performance.now();
-    if (!allRtc && now - this.lastWssSnapMs < 82) {
+    if (!forceNow && !allRtc && now - this.lastWssSnapMs < 48) {
       return;
     }
     this.lastWssSnapMs = now;

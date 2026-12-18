@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
-import { makeLight, packRgba, type Stage } from "ply2d";
+import { drawVolumeInverse, makeLight, packRgba, rotZXY, type Stage, type TurntableCache, type Volume } from "ply2d";
+import { createTurntableCache } from "ply2d/cache";
 import { createScene, type Scene, type SceneEntity } from "ply2d/scene";
 import { compositeFxZ, createFxBuffer, splatFxDiscZ } from "ply2d/fx";
 import { HOUSE_RADIUS, PIG_PROFILES, STRUCTURES, WORLD_RADIUS } from "../game/config";
@@ -154,6 +155,42 @@ export function GameCanvas({
     const groundBuf = new Uint32Array(offW * offH);
     const activeEntities = new Map<string, SceneEntity>();
 
+    // Lazy turntable caches for static props (flowers & idle resource nodes) for blazing 60 FPS!
+    const inkOutlineOpts = {
+      outlineCol: packRgba(28, 24, 30),
+      creaseCol: packRgba(52, 42, 46),
+      creaseDepth: 3.0,
+    };
+    const makePropCache = (vol: Volume, size: number, steps = 36): TurntableCache =>
+      createTurntableCache(
+        (cStage, angleRad, ax, ay) => {
+          const M = rotZXY(angleRad, 0, 0);
+          const [px, py, pz] = vol.pivot;
+          drawVolumeInverse(
+            cStage,
+            vol,
+            {
+              M,
+              bx: -(M[0] * px + M[1] * py + M[2] * pz),
+              by: -(M[3] * px + M[4] * py + M[5] * pz),
+              bz: -(M[6] * px + M[7] * py + M[8] * pz),
+              partId: 1,
+            },
+            {
+              originX: ax,
+              originY: ay,
+              squash: scene.camera.squash,
+              lift: scene.camera.lift,
+              light: scene.light,
+            },
+          );
+        },
+        { steps, size, outline: true, outlineOpts: inkOutlineOpts },
+      );
+
+    const flowerCaches = catalog.flowers.map((vol) => makePropCache(vol, 16, 16));
+    let lastTodBucket = -1;
+
     const syncEntity = (
       id: string,
       volume: SceneEntity["volume"],
@@ -162,14 +199,30 @@ export function GameCanvas({
       z: number,
       yaw: number,
       radius: number,
-      extra?: Partial<Pick<SceneEntity, "pitch" | "roll" | "swayX" | "swayY" | "shadow" | "sliceSpread" | "data">>,
+      extra?: Partial<
+        Pick<
+          SceneEntity,
+          "pitch" | "roll" | "swayX" | "swayY" | "shadow" | "sliceSpread" | "data" | "cache"
+        >
+      >,
     ) => {
       let ent = activeEntities.get(id);
       if (!ent) {
-        ent = scene.add({ id, volume, x, y, z, yaw, radius, shadow: extra?.shadow ?? true });
+        ent = scene.add({
+          id,
+          volume,
+          cache: extra?.cache,
+          x,
+          y,
+          z,
+          yaw,
+          radius,
+          shadow: extra?.shadow ?? true,
+        });
         activeEntities.set(id, ent);
       }
       ent.volume = volume;
+      ent.cache = extra?.cache;
       ent.x = x;
       ent.y = y;
       ent.z = z;
@@ -185,19 +238,52 @@ export function GameCanvas({
       if (extra?.data) ent.data = extra.data;
     };
 
-    // Keyboard handling
+    const flushMoveInput = () => {
+      const keys = keysRef.current;
+      const inX =
+        (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) -
+        (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
+      const inY =
+        (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) -
+        (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0);
+      let wdx = 0;
+      let wdy = 0;
+      if (inX !== 0 || inY !== 0) {
+        const [rx, ry] = viewToWorld(inX, inY, camYawRef.current);
+        const mag = Math.hypot(rx, ry) || 1;
+        wdx = Number((rx / mag).toFixed(2));
+        wdy = Number((ry / mag).toFixed(2));
+      }
+      if (
+        Math.abs(wdx - lastMoveSentRef.current.dx) > 0.03 ||
+        Math.abs(wdy - lastMoveSentRef.current.dy) > 0.03
+      ) {
+        lastMoveSentRef.current = { dx: wdx, dy: wdy };
+        onCommandRef.current({ type: "move_input", dx: wdx, dy: wdy });
+      }
+    };
+
+    // Instant synchronous keyboard handling (0-frame input dispatch!)
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      keysRef.current.add(e.code);
+      if (!keysRef.current.has(e.code)) {
+        keysRef.current.add(e.code);
+        flushMoveInput();
+      }
       if (e.code === "Escape" && buildModeRef.current) {
         onCancelBuildRef.current();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      keysRef.current.delete(e.code);
+      if (keysRef.current.delete(e.code)) {
+        flushMoveInput();
+      }
     };
     const onBlur = () => {
-      keysRef.current.clear();
+      if (keysRef.current.size > 0) {
+        keysRef.current.clear();
+        flushMoveInput();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -289,27 +375,9 @@ export function GameCanvas({
       const rotDir = (keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0);
       if (rotDir !== 0) {
         camYawRef.current += rotDir * 1.9 * dt;
+        flushMoveInput();
       }
       const camYaw = camYawRef.current;
-
-      // Send WASD movement input rotated into world space relative to camera yaw!
-      const inX = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
-      const inY = (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) - (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0);
-      let wdx = 0;
-      let wdy = 0;
-      if (inX !== 0 || inY !== 0) {
-        const [rx, ry] = viewToWorld(inX, inY, camYaw);
-        const mag = Math.hypot(rx, ry) || 1;
-        wdx = Number((rx / mag).toFixed(2));
-        wdy = Number((ry / mag).toFixed(2));
-      }
-      if (
-        Math.abs(wdx - lastMoveSentRef.current.dx) > 0.04 ||
-        Math.abs(wdy - lastMoveSentRef.current.dy) > 0.04
-      ) {
-        lastMoveSentRef.current = { dx: wdx, dy: wdy };
-        onCommandRef.current({ type: "move_input", dx: wdx, dy: wdy });
-      }
 
       // Dynamic Time-of-Day sun angle & vibrant cel-shaded lighting!
       const tod = state.timeOfDay;
@@ -321,6 +389,11 @@ export function GameCanvas({
           emissiveBoost: lerp(1.05, 1.55, tod),
         },
       );
+      const todBucket = Math.round(tod * 5);
+      if (todBucket !== lastTodBucket) {
+        lastTodBucket = todBucket;
+        for (const c of flowerCaches) c.clear();
+      }
       scene.background = tintGrass(tod).sky;
 
       // Follow local player's pig (blended gently toward central house so battlefield stays visible!)
@@ -422,12 +495,12 @@ export function GameCanvas({
         seenIds.add(pr.id);
       }
 
-      // 8. Decorative Meadow Flowers
+      // 8. Decorative Meadow Flowers (RLE turntable-cached for near-zero CPU cost!)
       for (const fl of FLOWERS) {
         const [rx, ry] = worldToView(fl.x, fl.y, camYaw);
         syncEntity(fl.id, catalog.flowers[fl.hue], rx, ry, 0, fl.yaw + camYaw, 3, {
           shadow: false,
-          swayX: Math.sin(now * 0.0025 + fl.x) * 0.07,
+          cache: flowerCaches[fl.hue],
         });
         seenIds.add(fl.id);
       }

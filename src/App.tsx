@@ -10,9 +10,13 @@ import { soundEngine } from "./game/audio";
 import { STRUCTURE_LIST } from "./game/config";
 import {
   applyClientCommand,
+  applyLocalPredictionCommand,
   createInitialGameState,
+  createRemoteTargetMap,
+  reconcileClientSnapshot,
   serializeSnapshot,
   setPeerDisconnected,
+  stepClientSimulation,
   stepGame,
 } from "./game/engine";
 import type {
@@ -79,6 +83,7 @@ export function App() {
   const [hudState, setHudState] = useState<GameState>(stateRef.current);
   const camYawRef = useRef<number>(0.28);
   const lastSnapTickRef = useRef<number>(0);
+  const remoteTargetsRef = useRef(createRemoteTargetMap());
 
   const startGameWithRoster = useCallback((players: LobbyPlayer[]) => {
     const initial = createInitialGameState(players);
@@ -120,6 +125,10 @@ export function App() {
           onClientCommand: (peerId, cmd) => {
             if (isHostRef.current) {
               applyClientCommand(stateRef.current, peerId, cmd, lobbyPlayersRef.current);
+              // Immediately flush snapshot on discrete actions so friend gets 1-RTT confirmation!
+              if (cmd.type !== "move_input") {
+                sessionRef.current?.broadcastSnapshot(serializeSnapshot(stateRef.current), true);
+              }
             }
           },
           onSnapshot: (snap) => {
@@ -131,8 +140,12 @@ export function App() {
                   soundEngine.play(ev);
                 }
               }
-              stateRef.current = snap;
-              setHudState(snap);
+              stateRef.current = reconcileClientSnapshot(
+                stateRef.current,
+                snap,
+                selfPeerIdRef.current,
+                remoteTargetsRef.current,
+              );
             }
           },
           onPeerDisconnected: (peerId) => {
@@ -167,7 +180,9 @@ export function App() {
     };
   }, []);
 
-  // Host simulation loop (60Hz fixed step, 18Hz P2P snapshot + 12Hz React HUD sync)
+  // Simulation loop:
+  // - Host runs authoritative 60Hz sim + 20Hz compact snapshot broadcast
+  // - Client runs 60Hz local pig prediction + smooth remote interpolation (0ms perceived input lag!)
   useEffect(() => {
     if (screen !== "playing") return;
     let hudAccum = 0;
@@ -181,13 +196,20 @@ export function App() {
             soundEngine.play(ev);
           }
           netAccum += dt;
-          if (netAccum >= 1 / 18) {
+          if (netAccum >= 1 / 20) {
             netAccum = 0;
             sessionRef.current?.broadcastSnapshot(serializeSnapshot(stateRef.current));
           }
+        } else {
+          stepClientSimulation(
+            stateRef.current,
+            selfPeerIdRef.current,
+            dt,
+            remoteTargetsRef.current,
+          );
         }
         hudAccum += dt;
-        if (hudAccum >= 0.08) {
+        if (hudAccum >= 0.14) {
           hudAccum = 0;
           setHudState({ ...stateRef.current });
         }
@@ -202,8 +224,13 @@ export function App() {
   const handleCommand = useCallback((cmd: ClientCommand) => {
     if (isHostRef.current) {
       applyClientCommand(stateRef.current, selfPeerIdRef.current, cmd, lobbyPlayersRef.current);
-      setHudState({ ...stateRef.current });
+      if (cmd.type !== "move_input") {
+        setHudState({ ...stateRef.current });
+        sessionRef.current?.broadcastSnapshot(serializeSnapshot(stateRef.current), true);
+      }
     } else {
+      // Instant 0ms local prediction on client before packet even hits the wire!
+      applyLocalPredictionCommand(stateRef.current, selfPeerIdRef.current, cmd);
       sessionRef.current?.sendCommand(cmd);
     }
   }, []);
